@@ -58,6 +58,26 @@ fn default_watch_folder_interval_secs() -> u64 {
     60
 }
 
+fn default_connections_per_file() -> usize {
+    4
+}
+
+fn default_chunk_size_mb() -> u64 {
+    64
+}
+
+fn default_chunked_download_threshold_mb() -> u64 {
+    256
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_cloud_progress_weight() -> f64 {
+    0.2
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct Config {
     bind_address: String,
@@ -128,6 +148,31 @@ pub struct Config {
     /// is non-empty.
     #[serde(default = "default_watch_folder_interval_secs")]
     watch_folder_interval_secs: u64,
+    /// How many parallel connections to use for one large file. Files at or
+    /// above `chunked_download_threshold_mb` are split into ranges of
+    /// `chunk_size_mb` and fetched this many at a time. 1 disables splitting.
+    #[serde(default = "default_connections_per_file")]
+    connections_per_file: usize,
+    /// Size of each range of a split download, in MiB.
+    #[serde(default = "default_chunk_size_mb")]
+    chunk_size_mb: u64,
+    /// Files this large or larger (MiB) are split into ranges.
+    #[serde(default = "default_chunked_download_threshold_mb")]
+    chunked_download_threshold_mb: u64,
+    /// Check each downloaded file's size and CRC32 against put.io's, and
+    /// download it again once if they differ. On by default.
+    #[serde(default = "default_true")]
+    verify_downloads: bool,
+    /// Cap on the total speed of all downloads from put.io, in megabits per
+    /// second. Not set (default): no cap.
+    #[serde(default)]
+    max_download_mbps: Option<f64>,
+    /// Starting share of the *arr's progress bar given to put.io's own
+    /// download; the rest is the pull to local disk. putsync then learns the
+    /// real share from the speeds it sees. 0.2 suits put.io being about four
+    /// times faster than the home connection.
+    #[serde(default = "default_cloud_progress_weight")]
+    cloud_progress_weight: f64,
     putio: PutioConfig,
     sonarr: Option<ArrConfig>,
     radarr: Option<ArrConfig>,
@@ -194,6 +239,8 @@ pub struct AppData {
     /// Shared HTTP client, reused across all downloads so connections are
     /// pooled instead of building a new client per fetch.
     pub http: reqwest::Client,
+    /// Shared speed cap for downloads from put.io, when one is configured.
+    pub limiter: Option<download_system::limiter::RateLimiter>,
 }
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -222,12 +269,11 @@ async fn main() -> Result<()> {
                 .merge(Toml::file(&args.config_path))
                 .extract()?;
 
-            let log_timestamp =
-                if in_container::in_container() || std::io::stdin().is_terminal() {
-                    Some(TimestampPrecision::Seconds)
-                } else {
-                    None
-                };
+            let log_timestamp = if in_container::in_container() || std::io::stdin().is_terminal() {
+                Some(TimestampPrecision::Seconds)
+            } else {
+                None
+            };
 
             // User-provided level applies to our crate; noisy HTTP/runtime
             // crates are pinned to `info` so debug logs stay readable.
@@ -254,6 +300,9 @@ async fn main() -> Result<()> {
                 config: config.clone(),
                 state: state::StateManager::new(config.putio.api_key.clone()),
                 http,
+                limiter: config
+                    .max_download_mbps
+                    .and_then(download_system::limiter::RateLimiter::from_mbps),
             });
 
             match putio::account_info(&app_data.config.putio.api_key).await {

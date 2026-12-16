@@ -1,4 +1,5 @@
 use super::orchestration::{format_delay, retry_delay};
+use crate::http::handlers::split_progress;
 use crate::{
     services::{
         arr::ArrApp,
@@ -308,7 +309,10 @@ async fn recurse_download_targets(
         path
     } else {
         // Try to get the download directory from state, fallback to default
-        app_data.state.get_download_dir_for_transfer(hash, &app_data.config.download_directory).await
+        app_data
+            .state
+            .get_download_dir_for_transfer(hash, &app_data.config.download_directory)
+            .await
     };
     let mut targets = Vec::<DownloadTarget>::new();
     let response = putio::list_files(&app_data.config.putio.api_key, file_id).await?;
@@ -333,6 +337,8 @@ async fn recurse_download_targets(
                     top_level,
                     transfer_hash: hash.to_string(),
                     media_type: None,
+                    size: None,
+                    crc32: None,
                 });
 
                 for file in response.files {
@@ -359,6 +365,8 @@ async fn recurse_download_targets(
                 top_level,
                 transfer_hash: hash.to_string(),
                 media_type: MediaType::from_putio(response.parent.file_type.as_str()),
+                size: u64::try_from(response.parent.size).ok().filter(|s| *s > 0),
+                crc32: response.parent.crc32.clone(),
             });
         }
         // Archives (.rar parts, .zip, .7z) only when download_archives is on.
@@ -373,13 +381,12 @@ async fn recurse_download_targets(
                 top_level,
                 transfer_hash: hash.to_string(),
                 media_type: MediaType::from_putio(response.parent.file_type.as_str()),
+                size: u64::try_from(response.parent.size).ok().filter(|s| *s > 0),
+                crc32: response.parent.crc32.clone(),
             });
         }
         other => {
-            debug!(
-                "{}: skipping file type {}",
-                response.parent.name, other
-            );
+            debug!("{}: skipping file type {}", response.parent.name, other);
         }
     }
 
@@ -437,6 +444,13 @@ pub struct DownloadTarget {
     pub top_level: bool,
     pub transfer_hash: String,
     pub media_type: Option<MediaType>,
+    /// Size of the file on put.io, in bytes. Lets the downloader split a large
+    /// file into ranges and check the result. None for folders.
+    #[serde(default)]
+    pub size: Option<u64>,
+    /// put.io's CRC32 of the file, as hex, checked after download.
+    #[serde(default)]
+    pub crc32: Option<String>,
 }
 
 impl Display for DownloadTarget {
@@ -651,8 +665,9 @@ pub async fn produce_transfers(app_data: Data<AppData>, tx: Sender<TransferMessa
 }
 
 /// Combined two-stage download progress (0-100) for a transfer, mirroring what
-/// [`crate::http::handlers`] reports to the *arr: put.io's cloud download is the
-/// first 50%, pulling the files to local disk is the second 50% (issue #5). Used
+/// [`crate::http::handlers`] reports to the *arr: put.io's cloud download fills
+/// its time-weighted share of the bar, pulling the files to local disk the rest
+/// (issue #5). Used
 /// for the periodic status log so a stuck download is distinguishable from one
 /// that's still making progress.
 async fn combined_progress_percent(app_data: &Data<AppData>, t: &PutIOTransfer) -> u64 {
@@ -668,6 +683,11 @@ async fn combined_progress_percent(app_data: &Data<AppData>, t: &PutIOTransfer) 
             t.status.to_uppercase().as_str(),
             "SEEDING" | "COMPLETED" | "STOPPED"
         );
+    let w = app_data
+        .state
+        .speeds()
+        .await
+        .cloud_weight(app_data.config.cloud_progress_weight);
     if putio_done {
         let local = match &t.hash {
             Some(hash) => app_data
@@ -682,10 +702,11 @@ async fn combined_progress_percent(app_data: &Data<AppData>, t: &PutIOTransfer) 
         // above): the counter can reach `size` a moment before the transfer is
         // marked complete, and logging 100% then would misreport a still-active
         // pull as finished.
-        (50 + 50 * local / size).min(99)
+        let done = split_progress(size as i64, w, size as i64, local as i64) as u64;
+        (100 * done / size).min(99)
     } else {
         let downloaded = (t.downloaded.unwrap_or(0).max(0) as u64).min(size);
-        50 * downloaded / size
+        100 * split_progress(size as i64, w, downloaded as i64, 0) as u64 / size
     }
 }
 
@@ -760,7 +781,9 @@ async fn scan_watch_folders(
             // here. Using `has_orphan` as the "in progress" marker keeps tracking
             // bounded and, since a failed orphan is dropped from it, lets a later
             // poll retry it.
-            if managed_active_file_ids.contains(&file.id) || app_data.state.has_orphan(file.id).await {
+            if managed_active_file_ids.contains(&file.id)
+                || app_data.state.has_orphan(file.id).await
+            {
                 continue;
             }
 
@@ -800,7 +823,10 @@ async fn scan_watch_folders(
             match transfer.import_status().await {
                 ImportStatus::Imported => {
                     // Already imported by the *arr — just clean it off put.io.
-                    info!("{}: orphan already imported, deleting from put.io", transfer);
+                    info!(
+                        "{}: orphan already imported, deleting from put.io",
+                        transfer
+                    );
                     if let Err(e) = putio::delete_file(api_key, file.id).await {
                         warn!(
                             "{}: failed to delete imported orphan from put.io: {}",
@@ -866,6 +892,8 @@ mod tests {
             top_level: false,
             transfer_hash: "0".repeat(40),
             media_type: Some(MediaType::Video),
+            size: None,
+            crc32: None,
         }
     }
 
@@ -873,7 +901,10 @@ mod tests {
     async fn transfer_with_only_folders_is_not_imported() {
         // e.g. a RAR release: the folder is a target, the ARCHIVE parts aren't.
         let mut t = Transfer::from_orphan(app_data(), 1, "Some.Release".to_string());
-        t.targets = Some(vec![target(TargetType::Directory, "/downloads/Some.Release")]);
+        t.targets = Some(vec![target(
+            TargetType::Directory,
+            "/downloads/Some.Release",
+        )]);
         assert!(!t.is_imported().await);
     }
 
@@ -918,12 +949,18 @@ mod tests {
     #[test]
     fn a_file_is_imported_if_any_arr_says_so_and_unknown_if_one_did_not_answer() {
         use ImportStatus::*;
-        assert_eq!(ImportStatus::from_answers(&[Some(false), Some(true)]), Imported);
+        assert_eq!(
+            ImportStatus::from_answers(&[Some(false), Some(true)]),
+            Imported
+        );
         assert_eq!(ImportStatus::from_answers(&[None, Some(true)]), Imported);
         assert_eq!(ImportStatus::from_answers(&[Some(false), None]), Unknown);
         assert_eq!(ImportStatus::from_answers(&[Some(false)]), NotImported);
         // A transfer: a file that isn't imported decides it, then an unknown one.
-        assert_eq!(ImportStatus::of_all([Imported, Unknown, NotImported]), NotImported);
+        assert_eq!(
+            ImportStatus::of_all([Imported, Unknown, NotImported]),
+            NotImported
+        );
         assert_eq!(ImportStatus::of_all([Imported, Unknown]), Unknown);
         assert_eq!(ImportStatus::of_all([Imported, Imported]), Imported);
     }

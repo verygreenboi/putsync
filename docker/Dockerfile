@@ -1,3 +1,7 @@
+# Runtime base image. Override with --build-arg BASE_IMAGE=lsiobase/alpine:3.25
+# where ghcr.io is unreachable.
+ARG BASE_IMAGE=ghcr.io/linuxserver/baseimage-alpine:3.25
+
 FROM rust:latest AS builder
 ARG TARGETPLATFORM
 ARG TARGETARCH
@@ -31,7 +35,7 @@ RUN TARGETPLATFORM=$TARGETPLATFORM TARGETARCH=$TARGETARCH /usr/local/bin/build.s
 
 ### Runtime
 
-FROM ghcr.io/linuxserver/baseimage-alpine:3.25
+FROM ${BASE_IMAGE}
 ARG TARGETPLATFORM
 ARG TARGETARCH
 

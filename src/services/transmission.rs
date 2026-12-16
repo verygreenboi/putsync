@@ -84,7 +84,9 @@ impl From<PutIOTransfer> for TransmissionTorrent {
             .as_deref()
             .and_then(|s| s.parse::<civil::DateTime>().ok())
             .and_then(|dt| TimeZone::UTC.to_timestamp(dt).ok())
-            .map_or(0, |started| Timestamp::now().duration_since(started).as_secs());
+            .map_or(0, |started| {
+                Timestamp::now().duration_since(started).as_secs()
+            });
         let default = &"Unknown".to_string();
         let name = t.name.as_ref().unwrap_or(default);
         let is_finished = t.finished_at.is_some();
@@ -180,6 +182,7 @@ mod tests {
             file_id: Some(42),
             userfile_exists: true,
             seconds_seeding: None,
+            down_speed: None,
         }
     }
 

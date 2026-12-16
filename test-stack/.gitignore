@@ -1,0 +1,7 @@
+data/
+config/sonarr/*
+!config/sonarr/config.xml
+config/radarr/*
+!config/radarr/config.xml
+results/
+__pycache__/

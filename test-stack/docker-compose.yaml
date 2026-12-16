@@ -1,0 +1,63 @@
+# End-to-end test stack for putsync: Sonarr, Radarr, putsync and a mock put.io.
+#   docker compose up -d --build
+#   python3 e2e.py
+# Create ./data owned by PUID first: mkdir -p data/downloads && sudo chown -R 1000:1000 data
+# Build the binary first: cargo build --release --target x86_64-unknown-linux-musl
+# To try it against real put.io, drop the mock-putio service and the two
+# PUTIO_*_URL variables, and put your token in config/putsync/config.toml.
+name: putsync-test
+
+services:
+  mock-putio:
+    build: ./mock-putio
+    environment:
+      - FILE_MB=300          # size of each fake release
+      - CLOUD_SECS=20        # how long put.io takes to "download" it
+      - PER_CONN_MBPS=40     # speed of one download connection (5 MB/s)
+    ports:
+      - 18080:8080
+
+  putsync:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.prebuilt
+      args:
+        BASE_IMAGE: lsiobase/alpine:3.25
+    image: putsync:dev
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+      - PUTIO_API_URL=http://mock-putio:8080
+      - PUTIO_UPLOAD_URL=http://mock-putio:8080
+    volumes:
+      - ./config/putsync:/config
+      - ./data:/data
+    ports:
+      - 19091:9091
+    depends_on:
+      - mock-putio
+
+  sonarr:
+    image: linuxserver/sonarr:latest
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+    volumes:
+      - ./config/sonarr:/config
+      - ./data:/data
+    ports:
+      - 18989:8989
+
+  radarr:
+    image: linuxserver/radarr:latest
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+    volumes:
+      - ./config/radarr:/config
+      - ./data:/data
+    ports:
+      - 17878:7878

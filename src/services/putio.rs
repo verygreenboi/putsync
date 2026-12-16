@@ -18,6 +18,27 @@ fn http_client() -> &'static reqwest::Client {
     })
 }
 
+/// Base URL of the put.io API. `PUTIO_API_URL` overrides it, which lets the
+/// test stack point putsync at a mock put.io.
+pub fn api_base() -> &'static str {
+    static BASE: OnceLock<String> = OnceLock::new();
+    BASE.get_or_init(|| {
+        std::env::var("PUTIO_API_URL")
+            .map(|s| s.trim_end_matches('/').to_string())
+            .unwrap_or_else(|_| "https://api.put.io".to_string())
+    })
+}
+
+/// Base URL of put.io's upload host. `PUTIO_UPLOAD_URL` overrides it.
+pub fn upload_base() -> &'static str {
+    static BASE: OnceLock<String> = OnceLock::new();
+    BASE.get_or_init(|| {
+        std::env::var("PUTIO_UPLOAD_URL")
+            .map(|s| s.trim_end_matches('/').to_string())
+            .unwrap_or_else(|_| "https://upload.put.io".to_string())
+    })
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct PutIOTransfer {
     pub id: u64,
@@ -34,6 +55,9 @@ pub struct PutIOTransfer {
     pub userfile_exists: bool,
     /// How long put.io has been seeding this transfer.
     pub seconds_seeding: Option<i64>,
+    /// put.io's own download speed for this transfer, bytes per second.
+    #[serde(default)]
+    pub down_speed: Option<i64>,
 }
 
 impl PutIOTransfer {
@@ -43,13 +67,12 @@ impl PutIOTransfer {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct AccountInfoResponse {
-}
+pub struct AccountInfoResponse {}
 
 pub async fn account_info(api_token: &str) -> Result<AccountInfoResponse> {
     let client = http_client();
     let response = client
-        .get("https://api.put.io/v2/account/info")
+        .get(format!("{}/v2/account/info", api_base()))
         .header("authorization", format!("Bearer {}", api_token))
         .timeout(Duration::from_secs(30))
         .send()
@@ -76,7 +99,7 @@ pub struct GetTransferResponse {
 pub async fn list_transfers(api_token: &str) -> Result<ListTransferResponse> {
     let client = http_client();
     let response = client
-        .get("https://api.put.io/v2/transfers/list")
+        .get(format!("{}/v2/transfers/list", api_base()))
         .timeout(Duration::from_secs(30))
         .header("authorization", format!("Bearer {}", api_token))
         .send()
@@ -92,7 +115,7 @@ pub async fn list_transfers(api_token: &str) -> Result<ListTransferResponse> {
 pub async fn get_transfer(api_token: &str, transfer_id: u64) -> Result<GetTransferResponse> {
     let client = http_client();
     let response = client
-        .get(format!("https://api.put.io/v2/transfers/{}", transfer_id))
+        .get(format!("{}/v2/transfers/{}", api_base(), transfer_id))
         .timeout(Duration::from_secs(10))
         .header("authorization", format!("Bearer {}", api_token))
         .send()
@@ -113,7 +136,7 @@ pub async fn remove_transfer(api_token: &str, transfer_id: u64) -> Result<()> {
     let client = http_client();
     let form = multipart::Form::new().text("transfer_ids", transfer_id.to_string());
     let response = client
-        .post("https://api.put.io/v2/transfers/remove")
+        .post(format!("{}/v2/transfers/remove", api_base()))
         .timeout(Duration::from_secs(10))
         .multipart(form)
         .header("authorization", format!("Bearer {}", api_token))
@@ -137,7 +160,7 @@ pub async fn cancel_transfer(api_token: &str, transfer_id: u64) -> Result<()> {
     let client = http_client();
     let form = multipart::Form::new().text("transfer_ids", transfer_id.to_string());
     let response = client
-        .post("https://api.put.io/v2/transfers/cancel")
+        .post(format!("{}/v2/transfers/cancel", api_base()))
         .timeout(Duration::from_secs(10))
         .multipart(form)
         .header("authorization", format!("Bearer {}", api_token))
@@ -159,7 +182,7 @@ pub async fn delete_file(api_token: &str, file_id: i64) -> Result<()> {
     let client = http_client();
     let form = multipart::Form::new().text("file_ids", file_id.to_string());
     let response = client
-        .post("https://api.put.io/v2/files/delete")
+        .post(format!("{}/v2/files/delete", api_base()))
         .timeout(Duration::from_secs(10))
         .multipart(form)
         .header("authorization", format!("Bearer {}", api_token))
@@ -181,7 +204,7 @@ pub async fn add_transfer(api_token: &str, url: &str) -> Result<()> {
     let client = http_client();
     let form = multipart::Form::new().text("url", url.to_string());
     let response = client
-        .post("https://api.put.io/v2/transfers/add")
+        .post(format!("{}/v2/transfers/add", api_base()))
         .timeout(Duration::from_secs(10))
         .multipart(form)
         .header("authorization", format!("Bearer {}", api_token))
@@ -204,7 +227,7 @@ pub async fn upload_file(api_token: &str, bytes: &[u8]) -> Result<()> {
         .text("filename", "foo.torrent");
 
     let response = client
-        .post("https://upload.put.io/v2/files/upload")
+        .post(format!("{}/v2/files/upload", upload_base()))
         .timeout(Duration::from_secs(10))
         .header("authorization", format!("Bearer {}", api_token))
         .multipart(form)
@@ -231,13 +254,17 @@ pub struct FileResponse {
     pub file_type: String,
     #[serde(default)]
     pub size: i64,
+    /// CRC32 of the file as put.io computed it, as 8 hex digits.
+    #[serde(default)]
+    pub crc32: Option<String>,
 }
 
 pub async fn list_files(api_token: &str, file_id: i64) -> Result<ListFileResponse> {
     let client = http_client();
     let response = client
         .get(format!(
-            "https://api.put.io/v2/files/list?parent_id={}",
+            "{}/v2/files/list?parent_id={}",
+            api_base(),
             file_id
         ))
         .timeout(Duration::from_secs(30))
@@ -265,7 +292,7 @@ pub struct URLResponse {
 pub async fn url(api_token: &str, file_id: i64) -> Result<String> {
     let client = http_client();
     let response = client
-        .get(format!("https://api.put.io/v2/files/{}/url", file_id))
+        .get(format!("{}/v2/files/{}/url", api_base(), file_id))
         .timeout(Duration::from_secs(30))
         .header("authorization", format!("Bearer {}", api_token))
         .timeout(Duration::from_secs(30))
@@ -285,7 +312,7 @@ pub async fn url(api_token: &str, file_id: i64) -> Result<String> {
 
 /// Returns a new OOB code.
 pub async fn get_oob() -> Result<String> {
-    let response = reqwest::get("https://api.put.io/v2/oauth2/oob/code?app_id=6487").await?;
+    let response = reqwest::get(format!("{}/v2/oauth2/oob/code?app_id=6487", api_base())).await?;
 
     if !response.status().is_success() {
         bail!("Error getting put.io OOB: {}", response.status());
@@ -298,11 +325,7 @@ pub async fn get_oob() -> Result<String> {
 
 /// Returns new OAuth token if the OOB code is linked to the user's account.
 pub async fn check_oob(oob_code: String) -> Result<String> {
-    let response = reqwest::get(format!(
-        "https://api.put.io/v2/oauth2/oob/code/{}",
-        oob_code
-    ))
-    .await?;
+    let response = reqwest::get(format!("{}/v2/oauth2/oob/code/{}", api_base(), oob_code)).await?;
 
     if !response.status().is_success() {
         bail!(
@@ -334,7 +357,7 @@ pub async fn get_config_value<T: DeserializeOwned>(
 
     let client = http_client();
     let response = client
-        .get(format!("https://api.put.io/v2/config/{}", key))
+        .get(format!("{}/v2/config/{}", api_base(), key))
         .timeout(Duration::from_secs(10))
         .header("authorization", format!("Bearer {}", api_token))
         .send()
@@ -356,7 +379,7 @@ pub async fn set_config_value<T: Serialize>(api_token: &str, key: &str, value: &
     let client = http_client();
     let body = serde_json::json!({ "value": value });
     let response = client
-        .put(format!("https://api.put.io/v2/config/{}", key))
+        .put(format!("{}/v2/config/{}", api_base(), key))
         .timeout(Duration::from_secs(10))
         .header("authorization", format!("Bearer {}", api_token))
         .json(&body)

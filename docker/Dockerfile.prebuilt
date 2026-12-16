@@ -1,0 +1,10 @@
+# Runtime image around a binary built outside Docker:
+#   cargo build --release --target x86_64-unknown-linux-musl
+# Same layout as docker/Dockerfile; used by the test stack where a full
+# in-Docker build can't reach its package mirrors.
+ARG BASE_IMAGE=ghcr.io/linuxserver/baseimage-alpine:3.25
+FROM ${BASE_IMAGE}
+COPY target/x86_64-unknown-linux-musl/release/putioarr /usr/bin/putioarr
+COPY root/ /
+EXPOSE 9091
+VOLUME /config
