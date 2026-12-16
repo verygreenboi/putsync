@@ -4,10 +4,16 @@
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
+/// Bits in a megabit (decimal, as line speeds are quoted).
+const BITS_PER_MEGABIT: f64 = 1_000_000.0;
+const BITS_PER_BYTE: f64 = 8.0;
+/// How long a burst at full speed the bucket can hold, in seconds.
+const BURST_SECS: f64 = 1.0;
+
 pub struct RateLimiter {
     /// Bytes per second.
     rate: f64,
-    /// The most a burst may take at once, in bytes: one second's worth.
+    /// The most a burst may take at once, in bytes: `BURST_SECS` worth.
     burst: f64,
     state: Mutex<Bucket>,
 }
@@ -23,12 +29,13 @@ impl RateLimiter {
         if !(mbps.is_finite() && mbps > 0.0) {
             return None;
         }
-        let rate = mbps * 1_000_000.0 / 8.0;
+        let rate = mbps * BITS_PER_MEGABIT / BITS_PER_BYTE;
+        let burst = rate * BURST_SECS;
         Some(Self {
             rate,
-            burst: rate,
+            burst,
             state: Mutex::new(Bucket {
-                tokens: rate,
+                tokens: burst,
                 last: Instant::now(),
             }),
         })
