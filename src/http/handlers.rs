@@ -2,7 +2,8 @@ use crate::{
     // downloader::DownloadStatus,
     services::putio::{self, PutIOTransfer},
     services::transmission::{TransmissionRequest, TransmissionTorrent, TransmissionTorrentStatus},
-    AppData, Config,
+    AppData,
+    Config,
 };
 use actix_web::web;
 use anyhow::Result;
@@ -129,15 +130,16 @@ pub(crate) async fn handle_torrent_add(
                 };
                 info!(
                     "torrent-add: storing state for hash={} category={} dir={}",
-                    hash.to_lowercase(), category, full_download_dir
+                    hash.to_lowercase(),
+                    category,
+                    full_download_dir
                 );
                 // The *arr may grab a torrent it removed before; download it again.
                 app_data.state.clear_removed(&hash).await;
-                app_data.state.add_transfer(
-                    hash.to_lowercase(),
-                    category.clone(),
-                    full_download_dir
-                ).await?;
+                app_data
+                    .state
+                    .add_transfer(hash.to_lowercase(), category.clone(), full_download_dir)
+                    .await?;
                 info!(
                     "{}: torrent uploaded (category: {})",
                     format!("[ffff: {}]", t.name).magenta(),
@@ -154,11 +156,10 @@ pub(crate) async fn handle_torrent_add(
             Ok(m) => {
                 if let Some(xt) = &m.xt {
                     let hash = normalize_btih(xt.strip_prefix("urn:btih:").unwrap_or(xt));
-                    let name = m
-                        .dn
-                        .as_ref()
-                        .map(|dn| urldecode::decode(dn.clone()))
-                        .unwrap_or_else(|| hash.to_string());
+                    let name =
+                        m.dn.as_ref()
+                            .map(|dn| urldecode::decode(dn.clone()))
+                            .unwrap_or_else(|| hash.to_string());
                     added = Some((hash.clone(), name));
                     let full_download_dir = if category != "default" {
                         format!("{}/{}", app_data.config.download_directory, category)
@@ -170,11 +171,10 @@ pub(crate) async fn handle_torrent_add(
                         hash, category, full_download_dir
                     );
                     app_data.state.clear_removed(&hash).await;
-                    app_data.state.add_transfer(
-                        hash,
-                        category.clone(),
-                        full_download_dir
-                    ).await?;
+                    app_data
+                        .state
+                        .add_transfer(hash, category.clone(), full_download_dir)
+                        .await?;
                 } else {
                     warn!(
                         "torrent-add (magnet): no xt field in magnet url, cannot store category/dir state (category={})",
@@ -196,9 +196,9 @@ pub(crate) async fn handle_torrent_add(
             }
         }
     };
-    Ok(added.map(|(hash, name)| {
-        json!({ "torrent-added": { "id": 0, "hashString": hash, "name": name } })
-    }))
+    Ok(added.map(
+        |(hash, name)| json!({ "torrent-added": { "id": 0, "hashString": hash, "name": name } }),
+    ))
 }
 
 pub(crate) async fn handle_torrent_remove(
@@ -228,7 +228,11 @@ pub(crate) async fn handle_torrent_remove(
         Ok(r) => r
             .transfers
             .into_iter()
-            .filter(|t| t.hash.as_ref().is_some_and(|h| ids.contains(&h.to_lowercase())))
+            .filter(|t| {
+                t.hash
+                    .as_ref()
+                    .is_some_and(|h| ids.contains(&h.to_lowercase()))
+            })
             .collect(),
         Err(e) => {
             error!("Failed to list put.io transfers for removal: {}", e);
@@ -294,7 +298,10 @@ async fn local_copy_of(
     t: &PutIOTransfer,
 ) -> Option<PathBuf> {
     let Some(file_id) = t.file_id else {
-        warn!("torrent-remove: transfer {} has no put.io file, so no local copy to delete", t.id);
+        warn!(
+            "torrent-remove: transfer {} has no put.io file, so no local copy to delete",
+            t.id
+        );
         return None;
     };
     let name = match app_data.state.get_file_name(file_id).await {
@@ -339,8 +346,12 @@ async fn local_copy_of(
 fn local_copy_path(download_directory: &str, dir: &str, name: &str) -> Option<PathBuf> {
     let dir = Path::new(dir);
     let plain = |p: &Path| {
-        p.components()
-            .all(|c| matches!(c, Component::RootDir | Component::CurDir | Component::Normal(_)))
+        p.components().all(|c| {
+            matches!(
+                c,
+                Component::RootDir | Component::CurDir | Component::Normal(_)
+            )
+        })
     };
     if !plain(dir) || !dir.starts_with(download_directory) {
         return None;
@@ -416,10 +427,10 @@ pub(crate) async fn handle_torrent_get(
             let mut tt: TransmissionTorrent = t.clone().into();
             // Get the correct download directory from state if available
             if let Some(hash) = &t.hash {
-                tt.download_dir = app_data.state.get_download_dir_for_transfer(
-                    hash,
-                    &app_data.config.download_directory
-                ).await;
+                tt.download_dir = app_data
+                    .state
+                    .get_download_dir_for_transfer(hash, &app_data.config.download_directory)
+                    .await;
             } else {
                 tt.download_dir = app_data.config.download_directory.clone();
             }
@@ -436,7 +447,10 @@ pub(crate) async fn handle_torrent_get(
                     None if app_data.state.name_lookup_suppressed(file_id).await => None,
                     None => match putio::list_files(&api_token, file_id).await {
                         Ok(r) => {
-                            app_data.state.set_file_name(file_id, r.parent.name.clone()).await;
+                            app_data
+                                .state
+                                .set_file_name(file_id, r.parent.name.clone())
+                                .await;
                             Some(r.parent.name)
                         }
                         Err(e) => {
@@ -451,31 +465,39 @@ pub(crate) async fn handle_torrent_get(
                 }
             }
             // A transfer has two download stages the *arr can't see separately:
-            // put.io's own (cloud) download, then putioarr pulling the files to
-            // local disk. put.io reports 100% as soon as the cloud download
-            // finishes, but the files don't exist locally until the pull is done
-            // — reporting completion then makes the *arr try to import missing
-            // files ("No files found eligible for import", #16). Instead, map the
-            // cloud download to 0-50% and the local pull to 50-100% so the *arr
-            // shows a single bar that keeps moving through both stages and only
-            // reaches 100% once the files are actually on disk (issue #5). Both
-            // stages move the same number of bytes, so the 50/50 split is
-            // byte-accurate.
+            // put.io's own (cloud) download, then pulling the files to local
+            // disk. put.io reports 100% as soon as the cloud download finishes,
+            // but the files don't exist locally until the pull is done —
+            // reporting completion then makes the *arr try to import missing
+            // files ("No files found eligible for import", #16). So the *arr
+            // gets one bar across both stages that only reaches 100% once the
+            // files are on disk (issue #5).
+            //
+            // The bar is split by time, not bytes: the cloud stage gets the
+            // share `w` of the total time it takes, learned from the speeds
+            // seen so far (cloud_progress_weight until then). A 50/50 byte
+            // split races to 50% on put.io and then crawls; this keeps the bar
+            // moving at a steady pace. It never moves backwards.
+            //
+            // The eta covers both stages: put.io's estimate plus the expected
+            // local pull while put.io downloads, then the local pull alone, and
+            // -1 ("no estimate") when there's neither (issue #56).
             let putio_done = tt.is_finished
                 || matches!(
                     tt.status,
                     TransmissionTorrentStatus::Seeding | TransmissionTorrentStatus::Stopped
                 );
-            //
-            // The eta follows the same stages: put.io's own estimate while it
-            // downloads, then putioarr's estimate of the local pull, and -1 ("no
-            // estimate") when there's neither (issue #56).
+            if !putio_done {
+                if let Some(speed) = t.down_speed.filter(|s| *s > 0) {
+                    app_data.state.observe_cloud_speed(speed as f64).await;
+                }
+            }
             let size = tt.total_size.max(0);
             if !app_data.state.is_local_complete(t.id).await {
                 if size > 0 {
+                    let speeds = app_data.state.speeds().await;
+                    let w = speeds.cloud_weight(app_data.config.cloud_progress_weight);
                     let done = if putio_done {
-                        // Cloud finished (first 50%); report the local pull so
-                        // far as the second 50%.
                         let local = match &t.hash {
                             Some(hash) => app_data
                                 .state
@@ -493,10 +515,20 @@ pub(crate) async fn handle_torrent_get(
                                 .unwrap_or(-1),
                             None => -1,
                         };
-                        size / 2 + local / 2
+                        split_progress(size, w, size, local)
                     } else {
-                        // Still on put.io; scale its progress into the first 50%.
-                        tt.downloaded_ever.clamp(0, size) / 2
+                        // Still on put.io. Add the expected local pull to
+                        // put.io's own estimate once a local speed is known.
+                        if tt.eta >= 0 {
+                            if let Some(local) = speeds.local.filter(|l| *l >= 1.0) {
+                                tt.eta += (size as f64 / local).ceil() as i64;
+                            }
+                        }
+                        split_progress(size, w, tt.downloaded_ever.clamp(0, size), 0)
+                    };
+                    let done = match &t.hash {
+                        Some(hash) => app_data.state.monotonic_done(hash, done).await,
+                        None => done,
                     };
                     tt.downloaded_ever = done;
                     // Keep >= 1 so 0/0 or a near-complete pull isn't read as
@@ -689,7 +721,10 @@ mod tests {
 
     #[test]
     fn normalize_btih_lowercases_hex() {
-        assert_eq!(normalize_btih("DD8255ecdc7CA55FB0bbf81323D87062db1f6d1C"), HEX);
+        assert_eq!(
+            normalize_btih("DD8255ecdc7CA55FB0bbf81323D87062db1f6d1C"),
+            HEX
+        );
     }
 
     #[test]
@@ -706,5 +741,42 @@ mod tests {
             normalize_btih("1WBFL3G4PSSV7MF37AJSHWDQMLNR63I4"),
             "1wbfl3g4pssv7mf37ajshwdqmlnr63i4"
         );
+    }
+}
+
+/// Bytes of progress to report for a transfer of `size` bytes, with `cloud`
+/// bytes downloaded by put.io and `local` bytes pulled to disk, when the cloud
+/// stage takes the share `w` of the bar.
+pub(crate) fn split_progress(size: i64, w: f64, cloud: i64, local: i64) -> i64 {
+    if size <= 0 {
+        return 0;
+    }
+    let cloud = cloud.clamp(0, size) as f64 / size as f64;
+    let local = local.clamp(0, size) as f64 / size as f64;
+    let done = size as f64 * (w * cloud + (1.0 - w) * local);
+    (done.round() as i64).clamp(0, size)
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::split_progress;
+
+    #[test]
+    fn cloud_stage_fills_only_its_share() {
+        assert_eq!(split_progress(1000, 0.2, 0, 0), 0);
+        assert_eq!(split_progress(1000, 0.2, 500, 0), 100);
+        assert_eq!(split_progress(1000, 0.2, 1000, 0), 200);
+    }
+
+    #[test]
+    fn local_stage_fills_the_rest() {
+        assert_eq!(split_progress(1000, 0.2, 1000, 500), 600);
+        assert_eq!(split_progress(1000, 0.2, 1000, 1000), 1000);
+    }
+
+    #[test]
+    fn out_of_range_inputs_are_clamped() {
+        assert_eq!(split_progress(1000, 0.2, 5000, -3), 200);
+        assert_eq!(split_progress(0, 0.2, 10, 10), 0);
     }
 }

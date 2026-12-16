@@ -146,6 +146,46 @@ pub struct StateManager {
     /// copy was deleted (issues #51, #52). Entries expire after
     /// [`Self::REMOVED_TTL`], and a new torrent-add of the same hash clears one.
     removed: Arc<RwLock<HashMap<String, Instant>>>,
+    /// Smoothed speeds seen across all transfers, used to split the *arr's
+    /// progress bar between put.io's download and the local pull in
+    /// proportion to how long each takes.
+    speeds: Arc<RwLock<Speeds>>,
+    /// The most progress (bytes) reported for each transfer, so the bar never
+    /// moves backwards when the learned split changes.
+    reported: Arc<RwLock<HashMap<String, i64>>>,
+}
+
+/// Smoothed put.io (cloud) and local download speeds, bytes per second.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Speeds {
+    pub cloud: Option<f64>,
+    pub local: Option<f64>,
+}
+
+impl Speeds {
+    /// How much a new observation moves the average.
+    const ALPHA: f64 = 0.2;
+
+    fn mix(old: Option<f64>, new: f64) -> Option<f64> {
+        if !(new.is_finite() && new > 0.0) {
+            return old;
+        }
+        Some(match old {
+            None => new,
+            Some(o) => o + Self::ALPHA * (new - o),
+        })
+    }
+
+    /// The share of the total time the cloud leg takes, from the two speeds,
+    /// or `default` until both are known. Kept between 5% and 95% so neither
+    /// leg's progress disappears from the bar.
+    pub fn cloud_weight(&self, default: f64) -> f64 {
+        let w = match (self.cloud, self.local) {
+            (Some(c), Some(l)) if c > 0.0 && l > 0.0 => l / (c + l),
+            _ => default,
+        };
+        w.clamp(0.05, 0.95)
+    }
 }
 
 impl StateManager {
@@ -161,7 +201,28 @@ impl StateManager {
             local_bytes: Arc::new(RwLock::new(HashMap::new())),
             local_rates: Arc::new(RwLock::new(HashMap::new())),
             removed: Arc::new(RwLock::new(HashMap::new())),
+            speeds: Arc::new(RwLock::new(Speeds::default())),
+            reported: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    /// Records put.io's current download speed for a transfer.
+    pub async fn observe_cloud_speed(&self, bytes_per_sec: f64) {
+        let mut s = self.speeds.write().await;
+        s.cloud = Speeds::mix(s.cloud, bytes_per_sec);
+    }
+
+    pub async fn speeds(&self) -> Speeds {
+        *self.speeds.read().await
+    }
+
+    /// `done` bytes of progress for `hash`, never less than what was reported
+    /// before.
+    pub async fn monotonic_done(&self, hash: &str, done: i64) -> i64 {
+        let mut r = self.reported.write().await;
+        let v = r.entry(hash.to_string()).or_insert(done);
+        *v = (*v).max(done);
+        *v
     }
 
     /// How long a removed marker is kept. Far longer than any download retry
@@ -222,6 +283,7 @@ impl StateManager {
     /// map doesn't grow without bound over the process lifetime.
     pub async fn clear_local_bytes(&self, hash: &str) {
         self.local_bytes.write().await.remove(hash);
+        self.reported.write().await.remove(hash);
         self.local_rates.write().await.remove(hash);
     }
 
@@ -229,8 +291,15 @@ impl StateManager {
     /// map bounded regardless of which cleanup path a transfer took (mirrors
     /// [`Self::retain_file_names`]).
     pub async fn retain_local_bytes(&self, keep: &HashSet<String>) {
-        self.local_bytes.write().await.retain(|h, _| keep.contains(h));
-        self.local_rates.write().await.retain(|h, _| keep.contains(h));
+        self.local_bytes
+            .write()
+            .await
+            .retain(|h, _| keep.contains(h));
+        self.reported.write().await.retain(|h, _| keep.contains(h));
+        self.local_rates
+            .write()
+            .await
+            .retain(|h, _| keep.contains(h));
     }
 
     /// Estimated seconds until a transfer's local download is done, with
@@ -241,8 +310,18 @@ impl StateManager {
     pub async fn local_eta(&self, hash: &str, remaining: u64) -> Option<i64> {
         let bytes = self.local_bytes_downloaded(hash).await?;
         let mut rates = self.local_rates.write().await;
-        let sample = RateSample::next(rates.get(hash).copied(), Instant::now(), bytes);
+        let prev = rates.get(hash).copied();
+        let sample = RateSample::next(prev, Instant::now(), bytes);
         rates.insert(hash.to_string(), sample);
+        drop(rates);
+        // A fresh measurement (not a repeat of the last one) feeds the
+        // overall local speed.
+        if let Some(rate) = sample.rate {
+            if prev.map(|p| p.at) != Some(sample.at) {
+                let mut s = self.speeds.write().await;
+                s.local = Speeds::mix(s.local, rate);
+            }
+        }
         sample.eta(remaining)
     }
 
@@ -302,7 +381,10 @@ impl StateManager {
 
     /// Records that resolving the name for `file_id` just failed.
     pub async fn mark_name_failed(&self, file_id: i64) {
-        self.failed_names.write().await.insert(file_id, Instant::now());
+        self.failed_names
+            .write()
+            .await
+            .insert(file_id, Instant::now());
     }
 
     /// Returns true if `file_id`'s name lookup failed recently and shouldn't be
@@ -318,8 +400,14 @@ impl StateManager {
     /// `keep`, so the caches stay bounded to the transfers currently on the
     /// account instead of growing without limit over the lifetime of the process.
     pub async fn retain_file_names(&self, keep: &HashSet<i64>) {
-        self.file_names.write().await.retain(|id, _| keep.contains(id));
-        self.failed_names.write().await.retain(|id, _| keep.contains(id));
+        self.file_names
+            .write()
+            .await
+            .retain(|id, _| keep.contains(id));
+        self.failed_names
+            .write()
+            .await
+            .retain(|id, _| keep.contains(id));
     }
 
     /// Marks a transfer's local download as fully finished (pulled home).
@@ -477,5 +565,38 @@ mod tests {
         assert_eq!(state.local_eta("abcd", 100).await, None);
         state.clear_local_bytes("abcd").await;
         assert!(state.local_rates.read().await.is_empty());
+    }
+
+    #[test]
+    fn cloud_weight_uses_the_default_until_both_speeds_are_known() {
+        let s = Speeds {
+            cloud: Some(40e6),
+            local: None,
+        };
+        assert_eq!(s.cloud_weight(0.2), 0.2);
+    }
+
+    #[test]
+    fn cloud_weight_is_the_cloud_share_of_the_time() {
+        // put.io 4x faster than home: the cloud leg takes 1/5 of the time.
+        let s = Speeds {
+            cloud: Some(40e6),
+            local: Some(10e6),
+        };
+        assert!((s.cloud_weight(0.5) - 0.2).abs() < 1e-9);
+        // Extremes are clamped.
+        let s = Speeds {
+            cloud: Some(1e9),
+            local: Some(1.0),
+        };
+        assert_eq!(s.cloud_weight(0.5), 0.05);
+    }
+
+    #[actix_rt::test]
+    async fn reported_progress_never_goes_backwards() {
+        let state = StateManager::new("k".to_string());
+        assert_eq!(state.monotonic_done("h", 100).await, 100);
+        assert_eq!(state.monotonic_done("h", 80).await, 100);
+        assert_eq!(state.monotonic_done("h", 150).await, 150);
     }
 }

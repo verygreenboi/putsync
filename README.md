@@ -1,3 +1,25 @@
+# putsync
+
+putsync is a fork of [putioarr](https://github.com/wouterdebie/putioarr). It keeps putioarr's
+behaviour and configuration, and adds:
+
+- **Time-weighted progress.** The *arr's bar gives put.io's own download only its share of the
+  total time (`cloud_progress_weight`, 0.2 to start, then learned from observed speeds) instead of
+  a fixed 50%, so the bar moves steadily. It never goes backwards, and the ETA covers both legs.
+- **Parallel ranged downloads.** Files of at least `chunked_download_threshold_mb` (256) are split
+  into `chunk_size_mb` (64) ranges fetched over `connections_per_file` (4) connections. Finished
+  ranges survive a restart. A server that ignores Range falls back to one connection.
+- **Verified files.** Each file's size and CRC32 are checked against put.io's
+  (`verify_downloads`, on by default); a mismatch is downloaded once more, then fails.
+- **Speed cap.** `max_download_mbps` caps all downloads together.
+- **Test stack.** `test-stack/` runs Sonarr, Radarr, putsync and a mock put.io with Docker
+  Compose, plus an end-to-end test. `PUTIO_API_URL` and `PUTIO_UPLOAD_URL` point putsync at another
+  put.io API.
+
+The rest of this README is putioarr's.
+
+---
+
 # putioarr
 
 Proxy that allows put.io to be used as a download client for sonarr/radarr/whisparr. The proxy uses the Transmission protocol.

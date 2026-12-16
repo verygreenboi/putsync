@@ -3,6 +3,7 @@ use actix_web::web::Data;
 use anyhow::Result;
 
 pub mod download;
+pub mod limiter;
 pub mod orchestration;
 pub mod transfer;
 

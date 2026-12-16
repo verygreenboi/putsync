@@ -1,0 +1,32 @@
+# putsync test configuration: talks to the mock put.io in this stack.
+username = "putsync"
+password = "putsync"
+download_directory = "/data/downloads"
+bind_address = "0.0.0.0"
+port = 9091
+loglevel = "info"
+uid = 1000
+polling_interval = 3
+skip_directories = ["sample", "extras"]
+orchestration_workers = 4
+download_workers = 4
+import_timeout_secs = 600
+
+connections_per_file = 4
+chunk_size_mb = 64
+chunked_download_threshold_mb = 256
+verify_downloads = true
+cloud_progress_weight = 0.2
+
+[putio]
+api_key = "mock-token"
+
+[sonarr]
+url = "http://sonarr:8989"
+api_key = "11111111111111111111111111111111"
+category = "tv"
+
+[radarr]
+url = "http://radarr:7878"
+api_key = "22222222222222222222222222222222"
+category = "movies"

@@ -31,6 +31,24 @@ orchestration_workers = 10
 # Optional number of download workers, default 4. This controls how many downloads we run in parallel.
 download_workers = 4
 
+# Optional. Parallel connections for one large file, default 4. Files of at least
+# chunked_download_threshold_mb (default 256) are split into ranges of chunk_size_mb (default 64)
+# and fetched this many at a time. Finished ranges survive a restart. 1 turns splitting off.
+# connections_per_file = 4
+# chunk_size_mb = 64
+# chunked_download_threshold_mb = 256
+
+# Optional. Check every downloaded file's size and CRC32 against put.io's and download it once more
+# if they differ, default true.
+# verify_downloads = true
+
+# Optional. Cap on the total download speed from put.io, in megabits per second. Default: no cap.
+# max_download_mbps = 100
+
+# Optional. Starting share (0 to 1) of the *arr's progress bar for put.io's own download; the rest
+# is the pull to local disk. The real share is then learned from observed speeds. Default 0.2.
+# cloud_progress_weight = 0.2
+
 [putio]
 # Required. Putio API key. You can generate one using `putioarr get-token`
 api_key = ""

@@ -16,6 +16,11 @@ pub fn app_data_in(download_directory: &str) -> Data<AppData> {
 /// Like [`app_data_in`], with `extra` appended to the config, such as an
 /// *arr's section.
 pub fn app_data_with(download_directory: &str, extra: &str) -> Data<AppData> {
+    app_data_full(download_directory, "", extra)
+}
+
+/// Like [`app_data_with`], with `top` added as top-level config keys.
+pub fn app_data_full(download_directory: &str, top: &str, extra: &str) -> Data<AppData> {
     let config: crate::Config = Figment::new()
         .merge(Toml::string(&format!(
             r#"
@@ -30,6 +35,7 @@ pub fn app_data_with(download_directory: &str, extra: &str) -> Data<AppData> {
             skip_directories = ["sample"]
             uid = 1000
             username = "u"
+            {top}
             [putio]
             api_key = "k"
             {extra}
@@ -41,5 +47,6 @@ pub fn app_data_with(download_directory: &str, extra: &str) -> Data<AppData> {
         config,
         state: crate::state::StateManager::new("k".to_string()),
         http: reqwest::Client::new(),
+        limiter: None,
     })
 }

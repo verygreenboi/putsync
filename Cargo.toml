@@ -19,6 +19,7 @@ async-recursion = "1.0.5"
 base64 = "0.23"
 clap = { version = "4.4.3", features = ["derive", "env"] }
 colored = "3"
+crc32fast = "1.5.6"
 directories = "6.0"
 env_logger = "0.11.3"
 figment = { version = "0.10.10", features = ["toml"] }
@@ -39,5 +40,5 @@ reqwest = { version = "0.12.3", default-features = false, features = [
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tinytemplate = "1.2.1"
-tokio = { version = "1.32.0", features = ["fs"] }
+tokio = { version = "1.32.0", features = ["fs", "io-util", "sync", "time"] }
 urldecode = "0.1.1"
