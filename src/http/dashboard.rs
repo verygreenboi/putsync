@@ -56,6 +56,8 @@ pub struct Speeds {
 #[derive(Debug, Serialize)]
 pub struct History {
     pub step_s: u64,
+    /// Samples taken since start; the lists hold the last ones.
+    pub total: u64,
     pub cloud: Vec<f64>,
     pub local: Vec<f64>,
 }
@@ -195,7 +197,7 @@ pub async fn snapshot(app_data: &AppData) -> Snapshot {
             .then_with(|| a.name.cmp(&b.name))
     });
 
-    let history = tracker.speed_history();
+    let (history, total) = tracker.speed_history();
     let last = history.last().copied().unwrap_or_default();
     let now = crate::status::now_unix();
     let events = tracker.recent_events(app_data.config.dashboard.history_events);
@@ -229,6 +231,7 @@ pub async fn snapshot(app_data: &AppData) -> Snapshot {
             local_bps: last.local,
             history: History {
                 step_s: SPEED_STEP.as_secs(),
+                total,
                 cloud: history.iter().map(|s| s.cloud.round()).collect(),
                 local: history.iter().map(|s| s.local.round()).collect(),
             },

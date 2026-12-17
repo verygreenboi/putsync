@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>putsync</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap topbar">
+    <div class="brand">
+      <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="7" fill="none" class="c-cloud-s" stroke-width="2"/><path d="M8 10h10M14 6l4 4-4 4" fill="none" class="c-cloud-s" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M18 17H8M12 21l-4-4 4-4" fill="none" class="c-local-s" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="name">putsync</span>
+      <span class="mono muted small" id="version"></span>
+    </div>
+    <ul class="pills" id="health" aria-label="Health"></ul>
+  </div>
+</header>
+<main class="wrap">
+  <section class="tiles" aria-label="Summary">
+    <div class="tile">
+      <div class="label">Active</div>
+      <div class="big" id="t-active">0</div>
+      <div class="sub" id="t-active-sub">Nothing downloading</div>
+    </div>
+    <div class="tile">
+      <div class="label">Local sync</div>
+      <div class="big mono c-local"><span id="t-local">0</span> <span class="unit">MB/s</span></div>
+      <svg class="spark" viewBox="0 0 200 28" preserveAspectRatio="none" role="img" aria-label="Local sync speed, last 30 minutes"><polyline id="sp-local" class="c-local-s" fill="none" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
+    </div>
+    <div class="tile">
+      <div class="label">put.io download</div>
+      <div class="big mono c-cloud"><span id="t-cloud">0</span> <span class="unit">MB/s</span></div>
+      <svg class="spark" viewBox="0 0 200 28" preserveAspectRatio="none" role="img" aria-label="put.io download speed, last 30 minutes"><polyline id="sp-cloud" class="c-cloud-s" fill="none" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
+    </div>
+    <div class="tile">
+      <div class="label">Imported today</div>
+      <div class="big" id="t-imp">0</div>
+      <div class="sub" id="t-imp-sub">&nbsp;</div>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="h-transfers">
+    <div class="card-head">
+      <h2 id="h-transfers">Transfers</h2>
+      <div class="legend">
+        <span><i class="key bg-cloud"></i>put.io</span>
+        <span><i class="key bg-local"></i>Local sync</span>
+        <span id="live" class="live"><i class="dot"></i><span>Connecting</span></span>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="tx">
+        <thead>
+          <tr>
+            <th scope="col" class="c-name">Name</th>
+            <th scope="col" class="c-prog">Progress</th>
+            <th scope="col" class="c-stage">Stage</th>
+            <th scope="col" class="c-num">Speed</th>
+            <th scope="col" class="c-num">ETA</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p class="empty" id="empty">No transfers. Sonarr and Radarr send new ones here.</p>
+    </div>
+  </section>
+
+  <div class="split">
+    <section class="card grow" aria-labelledby="h-recent">
+      <div class="card-head"><h2 id="h-recent">Recent imports</h2><span class="muted small">Last 24 hours</span></div>
+      <ul class="list" id="recent"></ul>
+      <p class="empty" id="recent-empty">Nothing imported in the last 24 hours.</p>
+    </section>
+    <section class="card side" aria-labelledby="h-events">
+      <div class="card-head"><h2 id="h-events">Events</h2></div>
+      <ol class="events mono" id="events"></ol>
+      <p class="muted small settings" id="settings"></p>
+    </section>
+  </div>
+
+  <footer class="muted small">
+    <span id="updated"></span>
+    <span>Read-only. Manage downloads from Sonarr and Radarr.</span>
+  </footer>
+</main>
+
+<dialog id="detail" aria-labelledby="d-name">
+  <div class="d-head">
+    <div class="d-title">
+      <h2 id="d-name"></h2>
+      <p class="muted small" id="d-meta"></p>
+    </div>
+    <span class="chip" id="d-stage"></span>
+    <button type="button" class="close" id="d-close" aria-label="Close">
+      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M4 4l10 10M14 4L4 14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+  <div class="d-progress">
+    <div class="d-pct"><span class="mono" id="d-pct"></span><span class="muted small" id="d-eta"></span></div>
+    <div class="track big-track"><i class="leg cloud" id="d-cloud"></i><i class="leg local" id="d-local"></i></div>
+    <div class="legs">
+      <div class="leg-info"><i class="key bg-cloud"></i><div><div id="d-cloud-title"></div><div class="muted small" id="d-cloud-sub"></div></div></div>
+      <div class="leg-info"><i class="key bg-local"></i><div><div id="d-local-title"></div><div class="muted small" id="d-local-sub"></div></div></div>
+    </div>
+  </div>
+  <div class="d-grid">
+    <section>
+      <h3>Files</h3>
+      <ul class="files" id="d-files"></ul>
+    </section>
+    <section>
+      <h3>Timeline</h3>
+      <ol class="timeline" id="d-timeline"></ol>
+    </section>
+  </div>
+</dialog>
+
+<script id="snapshot" type="application/json"><!--SNAPSHOT--></script>
+<script src="app.js"></script>
+</body>
+</html>

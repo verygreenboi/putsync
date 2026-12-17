@@ -7,6 +7,8 @@ Checks that:
   * large files are pulled as parallel ranges and verified by CRC32, and a
     corrupted download is fetched again;
   * Sonarr/Radarr see the item as downloading, then completed;
+  * the dashboard API and page follow along, with ten browsers on the live
+    stream while the downloads run;
   * torrent-remove cleans up put.io and the local copy.
 Writes a progress timeline to results/timeline.csv.
 """
@@ -15,6 +17,7 @@ import csv
 import json
 import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -22,6 +25,8 @@ import zlib
 
 RPC = "http://127.0.0.1:19091/transmission/rpc"
 STATUS = "http://127.0.0.1:19091/api/v1/status"
+EVENTS = "http://127.0.0.1:19091/api/v1/events"
+PAGE = "http://127.0.0.1:19091/"
 MOCK = "http://127.0.0.1:18080"
 ARRS = {
     "sonarr": ("http://127.0.0.1:18989", "11111111111111111111111111111111", "tvCategory", "tv"),
@@ -80,6 +85,35 @@ def status():
     return json.loads(http(STATUS, headers={"Authorization": AUTH})[1])
 
 
+class Watcher(threading.Thread):
+    """One browser on the live stream: records the size of every message."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.sizes = {}
+        self.first = None
+        self.error = None
+        self.stop = False
+
+    def run(self):
+        try:
+            req = urllib.request.Request(EVENTS, headers={"Authorization": AUTH})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                kind = None
+                for raw in r:
+                    if self.stop:
+                        return
+                    line = raw.decode().rstrip("\n")
+                    if line.startswith("event: "):
+                        kind = line[7:]
+                        self.first = self.first or kind
+                    elif line.startswith("data: "):
+                        json.loads(line[6:])
+                        self.sizes.setdefault(kind, []).append(len(line) - 6)
+        except Exception as e:  # noqa: BLE001
+            self.error = repr(e)
+
+
 def setup_clients():
     print("1. Sonarr and Radarr accept putsync as a Transmission client")
     for name, (_, _, cat_field, cat) in ARRS.items():
@@ -132,6 +166,10 @@ def main():
         magnet = f"magnet:?xt=urn:btih:{h}&dn={name}"
         r = rpc("torrent-add", {"filename": magnet, "download-dir": f"/data/downloads/{cat}"})
         check(r.get("result") == "success", f"torrent-add {name}: {r.get('result')}")
+
+    watchers = [Watcher() for _ in range(10)]
+    for w in watchers:
+        w.start()
 
     print("3. Watch progress until both are complete")
     rows = []
@@ -279,6 +317,22 @@ def main():
     check(len(snap["speeds"]["history"]["local"]) > 0, "speed history is sampled")
     check(os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config", "putsync",
                                       "history.jsonl")), "history.jsonl written next to config.toml")
+
+    for w in watchers:
+        w.stop = True
+    deltas = [n for w in watchers for n in w.sizes.get("delta", [])]
+    check(all(w.error is None for w in watchers), f"ten live streams stayed open ({[w.error for w in watchers if w.error][:1]})")
+    check(all(w.first == "status" for w in watchers), "each stream started with a full snapshot")
+    check(len(deltas) >= 10 * 20, f"streams got a delta every 2 s ({len(deltas)} in all)")
+    check(deltas and max(deltas) < 2048, f"deltas stay under 2 KB (largest {max(deltas or [0])} B, "
+          f"median {sorted(deltas or [0])[len(deltas) // 2]} B)")
+    check(sum(len(w.sizes.get("event", [])) for w in watchers) >= 10 * 8, "live events reached every stream")
+    req = urllib.request.Request(PAGE, headers={"Authorization": AUTH, "Accept-Encoding": "gzip"})
+    with urllib.request.urlopen(req) as r:
+        page = r.read()
+        check(r.headers.get("Content-Encoding") == "gzip", "page is sent gzipped")
+    html = zlib.decompress(page, 16 + zlib.MAX_WBITS).decode()
+    check('"transfers":[' in html and "app.js" in html, f"page inlines the first snapshot ({len(page)} B on the wire)")
 
     print("6. torrent-remove cleans up put.io and the local copy")
     # Sonarr and Radarr name torrents by hash in torrent-remove.

@@ -381,6 +381,10 @@ async fn main() -> Result<()> {
                     .service(routes::rpc_post)
                     .service(routes::rpc_get)
                     .service(http::dashboard::status)
+                    .service(http::web::index)
+                    .service(http::web::css)
+                    .service(http::web::js)
+                    .service(http::web::events)
             })
             .bind((config.bind_address, config.port))?
             .run()

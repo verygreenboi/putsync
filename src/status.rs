@@ -175,6 +175,8 @@ pub struct StatusTracker {
     files: Mutex<HashMap<String, HashMap<String, FileProgress>>>,
     listing: Mutex<Vec<PutIOTransfer>>,
     speeds: Mutex<VecDeque<SpeedSample>>,
+    /// Speed samples taken since start, so a stream can send only new ones.
+    speed_total: std::sync::atomic::AtomicU64,
     /// Smoothed local rate per transfer hash, bytes per second.
     rates: Mutex<HashMap<String, f64>>,
     arr_health: Mutex<HashMap<String, bool>>,
@@ -202,6 +204,7 @@ impl StatusTracker {
             files: Mutex::new(HashMap::new()),
             listing: Mutex::new(Vec::new()),
             speeds: Mutex::new(VecDeque::new()),
+            speed_total: std::sync::atomic::AtomicU64::new(0),
             rates: Mutex::new(HashMap::new()),
             arr_health: Mutex::new(HashMap::new()),
             putio_health: Mutex::new(None),
@@ -490,10 +493,17 @@ impl StatusTracker {
         while v.len() > SPEED_POINTS {
             v.pop_front();
         }
+        self.speed_total
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
-    pub fn speed_history(&self) -> Vec<SpeedSample> {
-        self.speeds.lock().unwrap().iter().copied().collect()
+    /// The kept samples, oldest first, and how many were ever taken.
+    pub fn speed_history(&self) -> (Vec<SpeedSample>, u64) {
+        let v = self.speeds.lock().unwrap();
+        (
+            v.iter().copied().collect(),
+            self.speed_total.load(std::sync::atomic::Ordering::Relaxed),
+        )
     }
 
     pub fn set_rates(&self, rates: HashMap<String, f64>) {
@@ -831,6 +841,8 @@ mod tests {
         for _ in 0..SPEED_POINTS + 20 {
             t.push_speed(SpeedSample::default());
         }
-        assert_eq!(t.speed_history().len(), SPEED_POINTS);
+        let (points, total) = t.speed_history();
+        assert_eq!(points.len(), SPEED_POINTS);
+        assert_eq!(total, SPEED_POINTS as u64 + 20);
     }
 }
