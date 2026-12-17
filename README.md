@@ -12,6 +12,12 @@ behaviour and configuration, and adds:
 - **Verified files.** Each file's size and CRC32 are checked against put.io's
   (`verify_downloads`, on by default); a mismatch is downloaded once more, then fails.
 - **Speed cap.** `max_download_mbps` caps all downloads together.
+- **Status API.** `GET /api/v1/status` returns one JSON snapshot: each transfer's stage, both legs
+  of its progress, speeds with a 30-minute history, recent imports, an event log, and the health of
+  put.io, each *arr and the download disk. It uses the same username and password as the
+  Transmission RPC. Events are kept in `history.jsonl` next to `config.toml` so they survive a
+  restart. Set `enabled = false` under `[dashboard]` to turn it off; `history_events` (200) sets how
+  many events are kept. A web page on top of it follows.
 - **Test stack.** `test-stack/` runs Sonarr, Radarr, putsync and a mock put.io with Docker
   Compose, plus an end-to-end test. `PUTIO_API_URL` and `PUTIO_UPLOAD_URL` point putsync at another
   put.io API.

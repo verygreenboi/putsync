@@ -16,10 +16,12 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.request
 import zlib
 
 RPC = "http://127.0.0.1:19091/transmission/rpc"
+STATUS = "http://127.0.0.1:19091/api/v1/status"
 MOCK = "http://127.0.0.1:18080"
 ARRS = {
     "sonarr": ("http://127.0.0.1:18989", "11111111111111111111111111111111", "tvCategory", "tv"),
@@ -72,6 +74,10 @@ def arr(name, path, data=None, method=None):
     body = json.dumps(data).encode() if data is not None else None
     _, out = http(base + path, body, {"X-Api-Key": key, "Content-Type": "application/json"}, method)
     return json.loads(out) if out else None
+
+
+def status():
+    return json.loads(http(STATUS, headers={"Authorization": AUTH})[1])
 
 
 def setup_clients():
@@ -130,7 +136,8 @@ def main():
     print("3. Watch progress until both are complete")
     rows = []
     state = {h: {"last": 0, "cloud_done_at": None, "done_at": None, "early": False, "backwards": False,
-                 "status_ok": True, "arr_seen_downloading": False, "arr_seen_completed": False}
+                 "status_ok": True, "arr_seen_downloading": False, "arr_seen_completed": False,
+                 "stages": set(), "pct_gap": 0.0, "dash_seen": False}
              for _, _, h in ITEMS}
     t0 = time.time()
     while time.time() - t0 < 600:
@@ -145,6 +152,10 @@ def main():
                 queues.update(queue_view(n))
             except Exception:
                 pass
+        try:
+            dash = {t["hash"]: t for t in status()["transfers"]}
+        except Exception:
+            dash = {}
         for cat, name, h in ITEMS:
             t = torrents.get(h)
             if not t:
@@ -155,6 +166,14 @@ def main():
             s = state[h]
             cloud = mock_t.get(h, {}).get("status")
             on_disk = os.path.exists(local_path(cat, name))
+            d = dash.get(h)
+            if d:
+                s["dash_seen"] = True
+                s["stages"].add(d["stage"])
+                if t["leftUntilDone"] > 0:
+                    # The dashboard is read just after the RPC, so it may be
+                    # ahead, but never behind what the *arr was told.
+                    s["pct_gap"] = max(s["pct_gap"], pct - d["percent"])
             if done < s["last"]:
                 s["backwards"] = True
             s["last"] = done
@@ -234,7 +253,34 @@ def main():
         check(s["arr_seen_downloading"], f"{name}: *arr queue showed it downloading")
         check(s["arr_seen_completed"], f"{name}: *arr queue showed it completed ({s.get('arr_final', '')})")
 
-    print("5. torrent-remove cleans up put.io and the local copy")
+    print("5. The dashboard API")
+    try:
+        http(STATUS)
+        check(False, "status without a login is refused")
+    except urllib.error.HTTPError as e:
+        check(e.code == 401 and "Basic" in e.headers.get("WWW-Authenticate", ""),
+              f"status without a login is refused with a Basic challenge ({e.code})")
+    snap = status()
+    kinds = {}
+    for e in snap["events"]:
+        kinds.setdefault(e.get("hash"), set()).add(e["kind"])
+    for cat, name, h in ITEMS:
+        s = state[h]
+        check(s["dash_seen"], f"{name}: listed on the dashboard")
+        check({"on_putio", "syncing"} <= s["stages"] or {"queued", "syncing"} <= s["stages"],
+              f"{name}: dashboard showed it on put.io, then syncing ({sorted(s['stages'])})")
+        check(s["pct_gap"] <= 1, f"{name}: dashboard percent never behind the *arr's (max {s['pct_gap']:.1f} points)")
+        k = kinds.get(h, set())
+        check({"added", "sync_started", "crc_ok", "sync_done"} <= k, f"{name}: events recorded ({sorted(k)})")
+        if "CORRUPT" in name:
+            check("crc_mismatch" in k, f"{name}: CRC mismatch shown as an event")
+    check(snap["health"]["putio"] and snap["health"]["putio"]["ok"], "put.io health is ok")
+    check(snap["health"]["download_dir"]["free"] is not None, "download disk free space is known")
+    check(len(snap["speeds"]["history"]["local"]) > 0, "speed history is sampled")
+    check(os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config", "putsync",
+                                      "history.jsonl")), "history.jsonl written next to config.toml")
+
+    print("6. torrent-remove cleans up put.io and the local copy")
     # Sonarr and Radarr name torrents by hash in torrent-remove.
     rpc("torrent-remove", {"ids": [ITEMS[0][2]], "delete-local-data": True})
     time.sleep(5)

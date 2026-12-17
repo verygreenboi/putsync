@@ -48,5 +48,6 @@ pub fn app_data_full(download_directory: &str, top: &str, extra: &str) -> Data<A
         state: crate::state::StateManager::new("k".to_string()),
         http: reqwest::Client::new(),
         limiter: None,
+        status: crate::status::StatusTracker::in_memory(50),
     })
 }

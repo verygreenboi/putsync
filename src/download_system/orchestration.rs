@@ -4,6 +4,7 @@ use crate::{
         transfer::Transfer,
     },
     services::putio,
+    status::{Event, EventKind, Stage},
     AppData,
 };
 use actix_web::web::Data;
@@ -102,6 +103,13 @@ impl Worker {
     /// without ending the worker (see issue #34).
     async fn handle_queued(&self, t: Transfer) -> Result<bool> {
         info!("{}: download {}", t, "started".yellow());
+        let status = &self.app_data.status;
+        status.set_stage(t.hash_key(), &t.name, Stage::Syncing);
+        status.record(
+            Event::new(EventKind::SyncStarted)
+                .hash(t.hash_key())
+                .name(&t.name),
+        );
         // Reuse targets computed when the transfer was discovered if present —
         // watch-folder orphans precompute them with the correct base dir
         // (get_download_targets_in), which a plain get_download_targets() here
@@ -154,6 +162,15 @@ impl Worker {
             .count();
         if failed == 0 {
             info!("{}: download {}", t, "done".blue());
+            status.set_stage(t.hash_key(), &t.name, Stage::AwaitingImport);
+            let mut done = Event::new(EventKind::SyncDone)
+                .hash(t.hash_key())
+                .name(&t.name);
+            let bytes: u64 = targets.iter().filter_map(|t| t.size).sum();
+            if bytes > 0 {
+                done = done.size(bytes);
+            }
+            status.record(done);
             // The files now exist locally, so it's safe to report this transfer
             // as complete to the *arr (see issue #16).
             self.app_data.state.mark_local_complete(t.transfer_id).await;
@@ -171,6 +188,13 @@ impl Worker {
                 .await?;
             Ok(true)
         } else {
+            status.set_stage(t.hash_key(), &t.name, Stage::Failed);
+            status.record(
+                Event::new(EventKind::SyncFailed)
+                    .hash(t.hash_key())
+                    .name(&t.name)
+                    .detail(format!("{} of {} files failed", failed, all_downloaded.len())),
+            );
             warn!(
                 "{}: not all targets downloaded ({} of {} failed)",
                 t,
@@ -265,6 +289,7 @@ async fn watch_for_import(
         }
         if transfer.is_imported().await {
             info!("{}: imported", transfer);
+            record_import(&app_data, &transfer);
             let top_level_target = transfer.get_top_level();
 
             // Remove the local copy now that it's imported, unless the user
@@ -286,7 +311,15 @@ async fn watch_for_import(
                     Ok(_) | Err(_) => Ok(()),
                 };
                 match result {
-                    Ok(_) => info!("{}: deleted", top_level_target),
+                    Ok(_) => {
+                        info!("{}: deleted", top_level_target);
+                        app_data.status.record(
+                            Event::new(EventKind::Deleted)
+                                .hash(transfer.hash_key())
+                                .name(&transfer.name)
+                                .detail("local copy deleted after import"),
+                        );
+                    }
                     Err(e) => warn!("{}: failed to delete local copy: {}", top_level_target, e),
                 }
             }
@@ -330,8 +363,35 @@ async fn watch_for_import(
 /// transfer and deletes its files on put.io. With `max_seeding_minutes` set,
 /// it stops the seeding itself once a transfer putioarr added has seeded that
 /// long (#59).
+/// Notes an import on the dashboard, with the transfer's size and how long it
+/// took since the *arr added it.
+fn record_import(app_data: &AppData, transfer: &Transfer) {
+    let status = &app_data.status;
+    let hash = transfer.hash_key();
+    status.set_stage(hash, &transfer.name, Stage::Imported);
+    let mut e = Event::new(EventKind::Imported)
+        .hash(hash)
+        .name(&transfer.name);
+    let bytes: u64 = transfer
+        .targets
+        .iter()
+        .flatten()
+        .filter_map(|t| t.size)
+        .sum();
+    if bytes > 0 {
+        e = e.size(bytes);
+    }
+    if let Some(added) = status.added_at(hash) {
+        e.duration_s = Some((e.at - added).max(0) as u64);
+    }
+    status.record(e);
+}
+
 async fn watch_seeding(app_data: Data<AppData>, transfer: Transfer) {
     info!("{}: watching seeding", transfer);
+    app_data
+        .status
+        .set_stage(transfer.hash_key(), &transfer.name, Stage::Seeding);
     let api_key = &app_data.config.putio.api_key;
     let added_by_putioarr = match &transfer.hash {
         Some(hash) => app_data.state.get_transfer(hash).await.is_some(),

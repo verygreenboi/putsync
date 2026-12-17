@@ -18,6 +18,7 @@ mod download_system;
 mod http;
 mod services;
 mod state;
+mod status;
 #[cfg(test)]
 mod test_support;
 mod utils;
@@ -173,6 +174,9 @@ pub struct Config {
     /// times faster than the home connection.
     #[serde(default = "default_cloud_progress_weight")]
     cloud_progress_weight: f64,
+    /// The status dashboard and its API (see [`DashboardConfig`]).
+    #[serde(default)]
+    pub dashboard: DashboardConfig,
     putio: PutioConfig,
     sonarr: Option<ArrConfig>,
     radarr: Option<ArrConfig>,
@@ -216,6 +220,32 @@ impl Config {
     }
 }
 
+/// `[dashboard]` in config.toml.
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct DashboardConfig {
+    /// Serve the dashboard's API (`/api/v1/status`). Behind the same username
+    /// and password as the Transmission RPC. On by default.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// How many events to keep, in memory and in `history.jsonl` next to
+    /// config.toml.
+    #[serde(default = "default_history_events")]
+    pub history_events: usize,
+}
+
+fn default_history_events() -> usize {
+    200
+}
+
+impl Default for DashboardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            history_events: default_history_events(),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct PutioConfig {
     api_key: String,
@@ -241,9 +271,11 @@ pub struct AppData {
     pub http: reqwest::Client,
     /// Shared speed cap for downloads from put.io, when one is configured.
     pub limiter: Option<download_system::limiter::RateLimiter>,
+    /// What the status dashboard shows: stages, events, speeds, health.
+    pub status: status::StatusTracker,
 }
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[actix_web::main]
 async fn main() -> Result<()> {
@@ -303,6 +335,18 @@ async fn main() -> Result<()> {
                 limiter: config
                     .max_download_mbps
                     .and_then(download_system::limiter::RateLimiter::from_mbps),
+                status: if config.dashboard.enabled {
+                    status::StatusTracker::with_history(
+                        config.dashboard.history_events,
+                        std::path::Path::new(&args.config_path)
+                            .parent()
+                            .unwrap_or(std::path::Path::new("."))
+                            .join("history.jsonl"),
+                        &config.download_directory,
+                    )
+                } else {
+                    status::StatusTracker::in_memory(config.dashboard.history_events)
+                },
             });
 
             match putio::account_info(&app_data.config.putio.api_key).await {
@@ -318,6 +362,7 @@ async fn main() -> Result<()> {
             // routing transfers to the correct directories.
             app_data.state.load().await?;
 
+            http::dashboard::start(app_data.clone());
             let data_for_download_system = app_data.clone();
             download_system::start(data_for_download_system)
                 .await
@@ -335,6 +380,7 @@ async fn main() -> Result<()> {
                     .app_data(app_data.clone())
                     .service(routes::rpc_post)
                     .service(routes::rpc_get)
+                    .service(http::dashboard::status)
             })
             .bind((config.bind_address, config.port))?
             .run()

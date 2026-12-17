@@ -279,6 +279,21 @@ impl StateManager {
             .map(|c| c.load(Ordering::Relaxed))
     }
 
+    /// Every transfer's local byte counter, for the dashboard's speed sampler.
+    pub async fn all_local_bytes(&self) -> HashMap<String, u64> {
+        self.local_bytes
+            .read()
+            .await
+            .iter()
+            .map(|(h, c)| (h.clone(), c.load(Ordering::Relaxed)))
+            .collect()
+    }
+
+    /// The most progress reported to the *arr for a transfer, in bytes.
+    pub async fn reported_done(&self, hash: &str) -> Option<i64> {
+        self.reported.read().await.get(hash).copied()
+    }
+
     /// Forgets a transfer's local byte counter once it's done or removed, so the
     /// map doesn't grow without bound over the process lifetime.
     pub async fn clear_local_bytes(&self, hash: &str) {
