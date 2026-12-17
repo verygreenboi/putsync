@@ -118,6 +118,20 @@ pub async fn snapshot(app_data: &AppData) -> Snapshot {
         } else {
             t.downloaded.unwrap_or(0).clamp(0, size)
         };
+        let stage = match &tracked {
+            Some((s, _, _)) => *s,
+            None if local_complete => Stage::AwaitingImport,
+            None if finished => Stage::Syncing,
+            None if t.status.eq_ignore_ascii_case("IN_QUEUE") => Stage::Queued,
+            None => Stage::OnPutio,
+        };
+        // After a restart, a transfer found already imported has no local
+        // state, but its files were synced: show it as complete.
+        let local_complete = local_complete
+            || matches!(
+                stage,
+                Stage::AwaitingImport | Stage::Imported | Stage::Seeding
+            );
         let local_done = if local_complete {
             size
         } else {
@@ -126,13 +140,6 @@ pub async fn snapshot(app_data: &AppData) -> Snapshot {
                 .await
                 .unwrap_or(0)
                 .min(size as u64) as i64
-        };
-        let stage = match &tracked {
-            Some((s, _, _)) => *s,
-            None if local_complete => Stage::AwaitingImport,
-            None if finished => Stage::Syncing,
-            None if t.status.eq_ignore_ascii_case("IN_QUEUE") => Stage::Queued,
-            None => Stage::OnPutio,
         };
         let done = if local_complete {
             size
@@ -478,6 +485,22 @@ mod tests {
         assert_eq!(on_putio.cloud_bps, Some(5000.0));
         assert_eq!(on_putio.eta_s, Some(30));
         assert!(snap.events.iter().any(|e| e.kind == EventKind::Added));
+    }
+
+    #[actix_web::test]
+    async fn a_seeding_transfer_found_after_a_restart_shows_100_percent() {
+        let app_data = app_data_with("/tmp/putsync-dash-seed", "");
+        // No local byte counter: putsync restarted after the import.
+        app_data
+            .status
+            .set_stage("ccc", "Show.S02E01", Stage::Seeding);
+        app_data.status.observe_listing(&listing(serde_json::json!([
+            {"id": 4, "hash": "ccc", "name": "Show.S02E01", "size": 1000, "downloaded": 1000,
+             "status": "SEEDING", "finished_at": "x", "userfile_exists": true, "file_id": 9}
+        ])));
+        let snap = snapshot(&app_data).await;
+        let t = &snap.transfers[0];
+        assert_eq!((t.stage, t.local_done, t.percent), (Stage::Seeding, 1000, 100.0));
     }
 
     #[actix_web::test]
