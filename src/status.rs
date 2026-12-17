@@ -705,15 +705,15 @@ mod tests {
             for i in 0..5 {
                 t.record(Event::new(EventKind::Added).name(&format!("t{i}")));
             }
-            // Let the writer drain.
-            for _ in 0..50 {
+            // Let the writer drain: wait until the last event is on disk.
+            for _ in 0..250 {
                 tokio::time::sleep(Duration::from_millis(20)).await;
-                if load_history(&path, 100).unwrap().len() >= 3 {
+                let saved = load_history(&path, 100).unwrap();
+                if saved.back().and_then(|e| e.name.as_deref()) == Some("t4") {
                     break;
                 }
             }
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
         let t = StatusTracker::with_history(2, path.clone(), "/downloads");
         let names: Vec<_> = t
             .recent_events(10)
