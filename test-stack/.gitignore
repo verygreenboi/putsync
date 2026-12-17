@@ -5,3 +5,4 @@ config/radarr/*
 !config/radarr/config.xml
 results/
 __pycache__/
+config/putsync/history.jsonl*

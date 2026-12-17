@@ -26,6 +26,8 @@ RUN TARGETPLATFORM=$TARGETPLATFORM TARGETARCH=$TARGETARCH /usr/local/bin/build.s
 
 # Now copy in the rest of the sources
 COPY src /usr/src/putioarr/src/
+# The dashboard page, built into the binary with include_str!
+COPY web /usr/src/putioarr/web/
 
 ## Touch main.rs to prevent cached release build
 RUN touch /usr/src/putioarr/src/main.rs

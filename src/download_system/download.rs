@@ -1,5 +1,9 @@
 use super::transfer::{DownloadTarget, TargetType};
-use crate::{state::StateManager, AppData};
+use crate::{
+    state::StateManager,
+    status::{CrcState, Event, EventKind},
+    AppData,
+};
 use actix_web::web::Data;
 use anyhow::{bail, Context, Result};
 use async_channel::{Receiver, Sender};
@@ -157,6 +161,7 @@ async fn fetch(target: &DownloadTarget, app_data: &AppData, counter: &AtomicU64)
     let state = &app_data.state;
     let hash = target.transfer_hash.as_str();
     let tmp_path = format!("{}.downloading", target.to);
+    app_data.status.file_started(hash, &target.to, target.size);
 
     // Make sure the destination directory exists. A File target can be processed
     // before its parent Directory target, and external cleanup may have removed
@@ -190,12 +195,37 @@ async fn fetch(target: &DownloadTarget, app_data: &AppData, counter: &AtomicU64)
         };
         result?;
 
+        if !app_data.config.verify_downloads || target.crc32.is_none() {
+            app_data
+                .status
+                .file_crc(hash, &target.to, CrcState::Skipped, None);
+        }
         if !app_data.config.verify_downloads {
             break;
         }
         match verify(&tmp_path, target.size, target.crc32.as_deref()).await {
-            Ok(()) => break,
+            Ok(()) => {
+                if let Some(crc) = target.crc32.as_deref() {
+                    app_data
+                        .status
+                        .file_crc(hash, &target.to, CrcState::Ok, Some(crc));
+                    app_data.status.record(
+                        Event::new(EventKind::CrcOk)
+                            .hash(hash)
+                            .detail(file_name(&target.to)),
+                    );
+                }
+                break;
+            }
             Err(e) if verify_attempt < 2 => {
+                app_data
+                    .status
+                    .file_crc(hash, &target.to, CrcState::Mismatch, None);
+                app_data.status.record(
+                    Event::new(EventKind::CrcMismatch)
+                        .hash(hash)
+                        .detail(format!("{}: {}, downloading again", file_name(&target.to), e)),
+                );
                 warn!(
                     "{}: {} ({}), downloading again",
                     target,
@@ -205,6 +235,14 @@ async fn fetch(target: &DownloadTarget, app_data: &AppData, counter: &AtomicU64)
                 discard_partial(&tmp_path, counter, &mut counted);
             }
             Err(e) => {
+                app_data
+                    .status
+                    .file_crc(hash, &target.to, CrcState::Mismatch, None);
+                app_data.status.record(
+                    Event::new(EventKind::CrcMismatch)
+                        .hash(hash)
+                        .detail(format!("{}: {}, giving up for now", file_name(&target.to), e)),
+                );
                 discard_partial(&tmp_path, counter, &mut counted);
                 bail!("check failed twice: {}", e);
             }
@@ -223,6 +261,14 @@ async fn fetch(target: &DownloadTarget, app_data: &AppData, counter: &AtomicU64)
     let _ = fs::remove_file(chunks_path(&tmp_path));
 
     Ok(())
+}
+
+/// The last part of a path, for messages.
+fn file_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string())
 }
 
 /// Deletes a partial file and its chunk list, and takes its bytes back off
@@ -335,6 +381,12 @@ async fn fetch_ranged(
         let _ = fs::remove_file(chunks_path(tmp_path));
     }
     let already: u64 = done.iter().map(|i| chunk_len(*i, chunk, size)).sum();
+    app_data.status.file_chunks(
+        &target.transfer_hash,
+        &target.to,
+        done.len() as u64,
+        n_chunks,
+    );
     if already > 0 {
         counter.fetch_add(already, Ordering::Relaxed);
         *counted += already;
@@ -370,6 +422,9 @@ async fn fetch_ranged(
                     size,
                 )
                 .await?;
+                app_data
+                    .status
+                    .file_chunk_done(&target.transfer_hash, &target.to);
                 let mut f = log.lock().await;
                 f.write_all(format!("{i}\n").as_bytes())?;
                 Ok(())

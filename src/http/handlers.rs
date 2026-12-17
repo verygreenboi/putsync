@@ -140,6 +140,9 @@ pub(crate) async fn handle_torrent_add(
                     .state
                     .add_transfer(hash.to_lowercase(), category.clone(), full_download_dir)
                     .await?;
+                app_data
+                    .status
+                    .added(&hash.to_lowercase(), &t.name, &category);
                 info!(
                     "{}: torrent uploaded (category: {})",
                     format!("[ffff: {}]", t.name).magenta(),
@@ -160,7 +163,7 @@ pub(crate) async fn handle_torrent_add(
                         m.dn.as_ref()
                             .map(|dn| urldecode::decode(dn.clone()))
                             .unwrap_or_else(|| hash.to_string());
-                    added = Some((hash.clone(), name));
+                    added = Some((hash.clone(), name.clone()));
                     let full_download_dir = if category != "default" {
                         format!("{}/{}", app_data.config.download_directory, category)
                     } else {
@@ -171,6 +174,7 @@ pub(crate) async fn handle_torrent_add(
                         hash, category, full_download_dir
                     );
                     app_data.state.clear_removed(&hash).await;
+                    app_data.status.added(&hash, &name, &category);
                     app_data
                         .state
                         .add_transfer(hash, category.clone(), full_download_dir)
@@ -263,6 +267,15 @@ pub(crate) async fn handle_torrent_remove(
             error!("Failed to remove put.io transfer {}: {}", t.id, e);
             continue;
         }
+        let mut event = crate::status::Event::new(crate::status::EventKind::Removed)
+            .detail("removed by the *arr");
+        if let Some(hash) = &t.hash {
+            event = event.hash(hash);
+        }
+        if let Some(name) = &t.name {
+            event = event.name(name);
+        }
+        app_data.status.record(event);
 
         if t.userfile_exists && delete_local_data {
             if let Some(file_id) = t.file_id {

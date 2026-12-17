@@ -121,7 +121,17 @@ def finish_files(t):
     t["userfile_exists"] = True
 
 
+tick_lock = threading.Lock()
+
+
 def tick(t):
+    # Two requests can list the same transfer at once; without the lock both
+    # build its files and the second set replaces the one being downloaded.
+    with tick_lock:
+        _tick(t)
+
+
+def _tick(t):
     now = time.time()
     age = now - t["_created"]
     size = t["size"]

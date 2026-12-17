@@ -77,7 +77,7 @@ pub(crate) async fn rpc_get(req: HttpRequest, app_data: web::Data<AppData>) -> H
         .body("")
     // HttpResponse::Ok().body("Hello world!")
 }
-async fn validate_user(req: HttpRequest, app_data: &web::Data<AppData>) -> Result<()> {
+pub(crate) async fn validate_user(req: HttpRequest, app_data: &web::Data<AppData>) -> Result<()> {
     let auth = Authorization::<Basic>::parse(&req)?;
     let user_username = auth.as_ref().user_id();
     let user_password = auth.as_ref().password().context("No password given")?;

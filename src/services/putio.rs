@@ -67,7 +67,23 @@ impl PutIOTransfer {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct AccountInfoResponse {}
+pub struct AccountInfoResponse {
+    #[serde(default)]
+    pub info: Option<AccountInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AccountInfo {
+    #[serde(default)]
+    pub disk: Option<AccountDisk>,
+}
+
+/// The account's storage, in bytes.
+#[derive(Debug, Deserialize, Clone, Copy)]
+pub struct AccountDisk {
+    pub avail: Option<i64>,
+    pub size: Option<i64>,
+}
 
 pub async fn account_info(api_token: &str) -> Result<AccountInfoResponse> {
     let client = http_client();

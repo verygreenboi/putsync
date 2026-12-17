@@ -26,6 +26,9 @@ adds one release for each, and checks that:
 - a 300 MiB file is pulled as five parallel 64 MiB ranges and matches put.io's
   CRC32, and a corrupted copy is downloaded again;
 - Sonarr and Radarr see the item downloading, then completed;
+- `/api/v1/status` needs the login, lists both releases on put.io and then syncing, is never
+  behind the *arr's percentage, records the CRC mismatch and the other events, and writes
+  `history.jsonl`;
 - `torrent-remove` deletes the put.io transfer and the local copy.
 
 It writes a progress timeline to `results/timeline.csv`.

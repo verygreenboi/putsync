@@ -205,6 +205,7 @@ impl Transfer {
 
     /// An *arr's answer to a history lookup, or None if it didn't answer.
     async fn answer(&self, app: &ArrApp, result: Result<bool>) -> Option<bool> {
+        self.app_data.status.arr_answered(&app.name, result.is_ok());
         match result {
             Ok(imported) => Some(imported),
             Err(e) => {
@@ -556,10 +557,9 @@ pub async fn produce_transfers(app_data: Data<AppData>, tx: Sender<TransferMessa
     // This avoids downloading a tranfer that has already been imported. In case there is a download,
     // but it wasn't (completely) imported, we will attempt a (partial) download. Files that have
     // been completed downloading will be skipped.
-    for putio_transfer in &putio::list_transfers(&app_data.config.putio.api_key)
-        .await?
-        .transfers
-    {
+    let initial = putio::list_transfers(&app_data.config.putio.api_key).await?;
+    app_data.status.observe_listing(&initial.transfers);
+    for putio_transfer in &initial.transfers {
         let name = putio_transfer.name.clone().unwrap_or("??".to_string());
         let mut transfer = Transfer::from(app_data.clone(), putio_transfer);
         if putio_transfer.is_downloadable() && is_managed(&app_data, putio_transfer).await {
@@ -599,6 +599,9 @@ pub async fn produce_transfers(app_data: Data<AppData>, tx: Sender<TransferMessa
         if let Ok(list_transfer_response) =
             putio::list_transfers(&app_data.config.putio.api_key).await
         {
+            app_data
+                .status
+                .observe_listing(&list_transfer_response.transfers);
             for putio_transfer in &list_transfer_response.transfers {
                 if seen.contains(&putio_transfer.id) || !putio_transfer.is_downloadable() {
                     continue;

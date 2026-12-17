@@ -12,6 +12,16 @@ behaviour and configuration, and adds:
 - **Verified files.** Each file's size and CRC32 are checked against put.io's
   (`verify_downloads`, on by default); a mismatch is downloaded once more, then fails.
 - **Speed cap.** `max_download_mbps` caps all downloads together.
+- **Status dashboard.** Open `http://<putsync host>:9091/` in a browser and sign in with the
+  same username and password as the Transmission RPC. It shows each transfer's stage and a
+  two-leg bar (blue: put.io, orange: local sync), live speeds with a 30-minute history, recent
+  imports, an event log, and the health of put.io, each *arr and the download disk. Click a
+  transfer for its files, chunks, CRC32 checks and timeline. It is read-only, follows the
+  system's light or dark theme, and costs nothing while no browser is open.
+  The same data is at `GET /api/v1/status` (JSON) and `GET /api/v1/events` (Server-Sent
+  Events: a full snapshot, then changes every 2 s). Events are kept in `history.jsonl` next to
+  `config.toml` so they survive a restart. If putsync sits behind a reverse proxy, turn off
+  response buffering for `/api/v1/events` (nginx: `proxy_buffering off;`).
 - **Test stack.** `test-stack/` runs Sonarr, Radarr, putsync and a mock put.io with Docker
   Compose, plus an end-to-end test. `PUTIO_API_URL` and `PUTIO_UPLOAD_URL` point putsync at another
   put.io API.
@@ -203,6 +213,13 @@ url = "http://mywhisparrhost:6969/whisparr"
 api_key = "MYWHISPARRAPIKEY"
 # Optional: Download to a category-specific subdirectory (e.g., /downloads/adult/)
 # category = "adult"
+
+# Optional. The status dashboard at / (see above).
+[dashboard]
+# Default true. false turns off the page and both API endpoints.
+enabled = true
+# Default 200. How many events history.jsonl keeps.
+history_events = 200
 ```
 
 ### Archives (Unpackerr integration)

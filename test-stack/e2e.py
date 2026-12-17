@@ -7,6 +7,8 @@ Checks that:
   * large files are pulled as parallel ranges and verified by CRC32, and a
     corrupted download is fetched again;
   * Sonarr/Radarr see the item as downloading, then completed;
+  * the dashboard API and page follow along, with ten browsers on the live
+    stream while the downloads run;
   * torrent-remove cleans up put.io and the local copy.
 Writes a progress timeline to results/timeline.csv.
 """
@@ -15,11 +17,16 @@ import csv
 import json
 import os
 import sys
+import threading
 import time
+import urllib.error
 import urllib.request
 import zlib
 
 RPC = "http://127.0.0.1:19091/transmission/rpc"
+STATUS = "http://127.0.0.1:19091/api/v1/status"
+EVENTS = "http://127.0.0.1:19091/api/v1/events"
+PAGE = "http://127.0.0.1:19091/"
 MOCK = "http://127.0.0.1:18080"
 ARRS = {
     "sonarr": ("http://127.0.0.1:18989", "11111111111111111111111111111111", "tvCategory", "tv"),
@@ -72,6 +79,39 @@ def arr(name, path, data=None, method=None):
     body = json.dumps(data).encode() if data is not None else None
     _, out = http(base + path, body, {"X-Api-Key": key, "Content-Type": "application/json"}, method)
     return json.loads(out) if out else None
+
+
+def status():
+    return json.loads(http(STATUS, headers={"Authorization": AUTH})[1])
+
+
+class Watcher(threading.Thread):
+    """One browser on the live stream: records the size of every message."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.sizes = {}
+        self.first = None
+        self.error = None
+        self.stop = False
+
+    def run(self):
+        try:
+            req = urllib.request.Request(EVENTS, headers={"Authorization": AUTH})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                kind = None
+                for raw in r:
+                    if self.stop:
+                        return
+                    line = raw.decode().rstrip("\n")
+                    if line.startswith("event: "):
+                        kind = line[7:]
+                        self.first = self.first or kind
+                    elif line.startswith("data: "):
+                        json.loads(line[6:])
+                        self.sizes.setdefault(kind, []).append(len(line) - 6)
+        except Exception as e:  # noqa: BLE001
+            self.error = repr(e)
 
 
 def setup_clients():
@@ -127,10 +167,15 @@ def main():
         r = rpc("torrent-add", {"filename": magnet, "download-dir": f"/data/downloads/{cat}"})
         check(r.get("result") == "success", f"torrent-add {name}: {r.get('result')}")
 
+    watchers = [Watcher() for _ in range(10)]
+    for w in watchers:
+        w.start()
+
     print("3. Watch progress until both are complete")
     rows = []
     state = {h: {"last": 0, "cloud_done_at": None, "done_at": None, "early": False, "backwards": False,
-                 "status_ok": True, "arr_seen_downloading": False, "arr_seen_completed": False}
+                 "status_ok": True, "arr_seen_downloading": False, "arr_seen_completed": False,
+                 "stages": set(), "pct_gap": 0.0, "dash_seen": False}
              for _, _, h in ITEMS}
     t0 = time.time()
     while time.time() - t0 < 600:
@@ -145,6 +190,10 @@ def main():
                 queues.update(queue_view(n))
             except Exception:
                 pass
+        try:
+            dash = {t["hash"]: t for t in status()["transfers"]}
+        except Exception:
+            dash = {}
         for cat, name, h in ITEMS:
             t = torrents.get(h)
             if not t:
@@ -155,6 +204,14 @@ def main():
             s = state[h]
             cloud = mock_t.get(h, {}).get("status")
             on_disk = os.path.exists(local_path(cat, name))
+            d = dash.get(h)
+            if d:
+                s["dash_seen"] = True
+                s["stages"].add(d["stage"])
+                if t["leftUntilDone"] > 0:
+                    # The dashboard is read just after the RPC, so it may be
+                    # ahead, but never behind what the *arr was told.
+                    s["pct_gap"] = max(s["pct_gap"], pct - d["percent"])
             if done < s["last"]:
                 s["backwards"] = True
             s["last"] = done
@@ -234,7 +291,50 @@ def main():
         check(s["arr_seen_downloading"], f"{name}: *arr queue showed it downloading")
         check(s["arr_seen_completed"], f"{name}: *arr queue showed it completed ({s.get('arr_final', '')})")
 
-    print("5. torrent-remove cleans up put.io and the local copy")
+    print("5. The dashboard API")
+    try:
+        http(STATUS)
+        check(False, "status without a login is refused")
+    except urllib.error.HTTPError as e:
+        check(e.code == 401 and "Basic" in e.headers.get("WWW-Authenticate", ""),
+              f"status without a login is refused with a Basic challenge ({e.code})")
+    snap = status()
+    kinds = {}
+    for e in snap["events"]:
+        kinds.setdefault(e.get("hash"), set()).add(e["kind"])
+    for cat, name, h in ITEMS:
+        s = state[h]
+        check(s["dash_seen"], f"{name}: listed on the dashboard")
+        check({"on_putio", "syncing"} <= s["stages"] or {"queued", "syncing"} <= s["stages"],
+              f"{name}: dashboard showed it on put.io, then syncing ({sorted(s['stages'])})")
+        check(s["pct_gap"] <= 1, f"{name}: dashboard percent never behind the *arr's (max {s['pct_gap']:.1f} points)")
+        k = kinds.get(h, set())
+        check({"added", "sync_started", "crc_ok", "sync_done"} <= k, f"{name}: events recorded ({sorted(k)})")
+        if "CORRUPT" in name:
+            check("crc_mismatch" in k, f"{name}: CRC mismatch shown as an event")
+    check(snap["health"]["putio"] and snap["health"]["putio"]["ok"], "put.io health is ok")
+    check(snap["health"]["download_dir"]["free"] is not None, "download disk free space is known")
+    check(len(snap["speeds"]["history"]["local"]) > 0, "speed history is sampled")
+    check(os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config", "putsync",
+                                      "history.jsonl")), "history.jsonl written next to config.toml")
+
+    for w in watchers:
+        w.stop = True
+    deltas = [n for w in watchers for n in w.sizes.get("delta", [])]
+    check(all(w.error is None for w in watchers), f"ten live streams stayed open ({[w.error for w in watchers if w.error][:1]})")
+    check(all(w.first == "status" for w in watchers), "each stream started with a full snapshot")
+    check(len(deltas) >= 10 * 20, f"streams got a delta every 2 s ({len(deltas)} in all)")
+    check(deltas and max(deltas) < 2048, f"deltas stay under 2 KB (largest {max(deltas or [0])} B, "
+          f"median {sorted(deltas or [0])[len(deltas) // 2]} B)")
+    check(sum(len(w.sizes.get("event", [])) for w in watchers) >= 10 * 8, "live events reached every stream")
+    req = urllib.request.Request(PAGE, headers={"Authorization": AUTH, "Accept-Encoding": "gzip"})
+    with urllib.request.urlopen(req) as r:
+        page = r.read()
+        check(r.headers.get("Content-Encoding") == "gzip", "page is sent gzipped")
+    html = zlib.decompress(page, 16 + zlib.MAX_WBITS).decode()
+    check('"transfers":[' in html and "app.js" in html, f"page inlines the first snapshot ({len(page)} B on the wire)")
+
+    print("6. torrent-remove cleans up put.io and the local copy")
     # Sonarr and Radarr name torrents by hash in torrent-remove.
     rpc("torrent-remove", {"ids": [ITEMS[0][2]], "delete-local-data": True})
     time.sleep(5)
